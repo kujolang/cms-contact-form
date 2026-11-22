@@ -1,6 +1,6 @@
 class KujoContactForm extends HTMLElement {
   connectedCallback() {
-    const endpoint = (this.getAttribute('endpoint') || 'http://127.0.0.1:4310').replace(/\/$/, '');
+    const endpoint = (this.getAttribute('endpoint') || 'http://127.0.0.1:4312').replace(/\/$/, '');
     const formKey = this.getAttribute('form-key') || 'contact';
     const successMessage = this.getAttribute('success-message') || 'Thanks. Your message has been received.';
     const showSubject = this.getAttribute('subject') !== 'false';

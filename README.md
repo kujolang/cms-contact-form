@@ -29,7 +29,7 @@ set +a
 npm start
 ```
 
-The default service URL is `http://127.0.0.1:4310`. Runtime data is written under `.data/` and ignored by Git.
+The default service URL is `http://127.0.0.1:4312`. Runtime data is written under `.data/` and ignored by Git.
 
 ## Register with Kujo CMS
 

@@ -85,7 +85,7 @@
     "additionalProperties": false
   },
   "defaults": {
-    "service_url": "http://127.0.0.1:4310",
+    "service_url": "http://127.0.0.1:4312",
     "default_form": "contact",
     "success_message": "Thanks. Your message has been received.",
     "collect_subject": true

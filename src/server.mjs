@@ -118,7 +118,7 @@ const openApiDocument = (port) => ({
 export function createContactFormApp(options = {}) {
   const config = {
     host: options.host ?? process.env.CONTACT_FORM_HOST ?? '127.0.0.1',
-    port: parseInteger(options.port ?? process.env.CONTACT_FORM_PORT, 4310, 0, 65_535),
+    port: parseInteger(options.port ?? process.env.CONTACT_FORM_PORT, 4312, 0, 65_535),
     dbPath: resolve(options.dbPath ?? process.env.CONTACT_FORM_DB_PATH ?? '.data/contact-form.sqlite'),
     adminBearer: options.adminBearer ?? process.env.CONTACT_FORM_ADMIN_BEARER ?? '',
     allowedOrigins: options.allowedOrigins ?? String(process.env.CONTACT_FORM_ALLOWED_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean),

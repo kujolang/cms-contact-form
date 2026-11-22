@@ -1,4 +1,4 @@
-const baseUrl = String(process.env.CONTACT_FORM_URL ?? 'http://127.0.0.1:4310').replace(/\/$/, '');
+const baseUrl = String(process.env.CONTACT_FORM_URL ?? 'http://127.0.0.1:4312').replace(/\/$/, '');
 const adminBearer = process.env.CONTACT_FORM_ADMIN_BEARER ?? '';
 const [command = 'help', ...args] = process.argv.slice(2);
 
