@@ -1,12 +1,17 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const MAX_BODY_BYTES = 32 * 1024;
+const MAX_RATE_BUCKETS = 10_000;
+const MAX_PENDING_NOTIFICATIONS = 16;
+const BEARER_VALUE = /^[A-Za-z0-9._~+/-]+=*$/;
+const ADMIN_PLACEHOLDER = 'replace-with-a-long-random-value';
 const VALID_STATUSES = new Set(['new', 'read', 'replied', 'spam', 'archived']);
+const SUBMISSION_FIELDS = new Set(['name', 'email', 'subject', 'message', 'website']);
 const FORM_KEY_PATTERN = /^[a-z0-9_-]{2,64}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -38,24 +43,23 @@ const safeEqual = (provided, expected) => {
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
+const httpError = (status, code, message) => Object.assign(new Error(message), { status, code });
+const bodyTooLarge = () => httpError(413, 'body_too_large', 'Request body is too large.');
+
 const readJson = async (request) => {
+  if (Number(request.headers['content-length']) > MAX_BODY_BYTES) throw bodyTooLarge();
   let size = 0;
   const chunks = [];
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
-      const error = new Error('Request body is too large.');
-      error.code = 'body_too_large';
-      throw error;
-    }
+    if (size > MAX_BODY_BYTES) throw bodyTooLarge();
     chunks.push(chunk);
   }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size));
+    return JSON.parse(decoded || '{}');
   } catch {
-    const error = new Error('Request body must be valid JSON.');
-    error.code = 'invalid_json';
-    throw error;
+    throw httpError(400, 'invalid_json', 'Request body must be valid UTF-8 JSON.');
   }
 };
 
@@ -68,17 +72,21 @@ const normalizeSubmission = (raw) => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, code: 'invalid_submission', message: 'Submission must be an object.' };
   }
-  const allowed = new Set(['name', 'email', 'subject', 'message', 'website']);
-  const unknown = Object.keys(raw).filter((key) => !allowed.has(key));
+  const unknown = Object.keys(raw).filter((key) => !SUBMISSION_FIELDS.has(key));
   if (unknown.length) {
     return { ok: false, code: 'unknown_fields', message: 'Submission contains unsupported fields.', details: { fields: unknown } };
   }
+  for (const [field, value] of Object.entries(raw)) {
+    if (value != null && typeof value !== 'string') {
+      return { ok: false, code: 'invalid_field_type', message: 'Submission fields must be strings.', details: { field } };
+    }
+  }
   const value = {
-    name: String(raw.name ?? '').trim(),
-    email: String(raw.email ?? '').trim().toLowerCase(),
-    subject: String(raw.subject ?? '').trim(),
-    message: String(raw.message ?? '').trim(),
-    website: String(raw.website ?? '').trim(),
+    name: (raw.name ?? '').trim(),
+    email: (raw.email ?? '').trim().toLowerCase(),
+    subject: (raw.subject ?? '').trim(),
+    message: (raw.message ?? '').trim(),
+    website: (raw.website ?? '').trim(),
   };
   if (value.name.length < 2 || value.name.length > 160) return { ok: false, code: 'invalid_name', message: 'Name must contain 2 to 160 characters.' };
   if (value.email.length > 254 || !EMAIL_PATTERN.test(value.email)) return { ok: false, code: 'invalid_email', message: 'A valid email address is required.' };
@@ -131,12 +139,27 @@ export function createContactFormApp(options = {}) {
     browserSource: options.browserSource ?? fileURLToPath(new URL('./contact-form.js', import.meta.url)),
   };
 
-  if (config.adminBearer && config.adminBearer.length < 32) throw new Error('CONTACT_FORM_ADMIN_BEARER must contain at least 32 characters.');
-  if (config.notifyUrl && !config.notifyUrl.startsWith('https://')) throw new Error('CONTACT_FORM_NOTIFY_URL must use HTTPS.');
+  if (config.adminBearer && (config.adminBearer.length < 32 || !BEARER_VALUE.test(config.adminBearer) || config.adminBearer === ADMIN_PLACEHOLDER)) {
+    throw new Error('CONTACT_FORM_ADMIN_BEARER must be a non-placeholder bearer value with at least 32 characters.');
+  }
+  if (config.notifyUrl) {
+    const endpoint = URL.parse(config.notifyUrl);
+    if (!endpoint || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash) {
+      throw new Error('CONTACT_FORM_NOTIFY_URL must use HTTPS without URL credentials or a fragment.');
+    }
+  }
 
-  mkdirSync(dirname(config.dbPath), { recursive: true });
+  const browserScript = readFileSync(config.browserSource);
+  mkdirSync(dirname(config.dbPath), { recursive: true, mode: 0o700 });
+  try {
+    closeSync(openSync(config.dbPath, 'ax', 0o600));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
   const database = new DatabaseSync(config.dbPath);
-  database.exec(`
+  let queries;
+  try {
+    database.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS submissions (
@@ -153,14 +176,29 @@ export function createContactFormApp(options = {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_submissions_status_created ON submissions(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_submissions_form_created ON submissions(form_key, created_at DESC);
-  `);
+    CREATE INDEX IF NOT EXISTS idx_submissions_created_id ON submissions(created_at DESC, id DESC);
+    `);
+    queries = {
+      insert: database.prepare('INSERT INTO submissions (id, form_key, name, email, subject, message, status, ip_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+      listByStatus: database.prepare('SELECT * FROM submissions WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?'),
+      list: database.prepare('SELECT * FROM submissions ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?'),
+      countByStatus: database.prepare('SELECT COUNT(*) AS total FROM submissions WHERE status = ?'),
+      count: database.prepare('SELECT COUNT(*) AS total FROM submissions'),
+      get: database.prepare('SELECT * FROM submissions WHERE id = ?'),
+      update: database.prepare('UPDATE submissions SET status = ?, updated_at = ? WHERE id = ? RETURNING *'),
+    };
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 
   const rateBuckets = new Map();
-  const browserScript = config.browserSource;
+  const notificationShutdown = new AbortController();
+  let pendingNotifications = 0;
 
-  const corsHeaders = (origin) => origin && config.allowedOrigins.includes(origin)
-    ? { 'access-control-allow-origin': origin, vary: 'origin' }
-    : {};
+  const corsHeaders = (origin) => config.allowedOrigins.includes(origin) && origin
+    ? { vary: 'origin', 'access-control-allow-origin': origin }
+    : { vary: 'origin' };
 
   const originAllowed = (origin) => !origin || config.allowedOrigins.length === 0 || config.allowedOrigins.includes(origin);
 
@@ -168,36 +206,56 @@ export function createContactFormApp(options = {}) {
     .update(request.socket.remoteAddress ?? 'unknown')
     .digest('hex');
 
-  const rateAllowed = (key) => {
-    const now = Date.now();
-    const current = rateBuckets.get(key);
-    if (!current || current.resetAt <= now) {
-      rateBuckets.set(key, { count: 1, resetAt: now + config.rateWindowMs });
-      return true;
+  const rateRetryAfter = (key) => {
+    const now = performance.now();
+    for (const [bucketKey, bucket] of rateBuckets) {
+      if (bucket.resetAt > now) break;
+      rateBuckets.delete(bucketKey);
     }
-    current.count += 1;
-    return current.count <= config.rateLimit;
+    const current = rateBuckets.get(key);
+    if (current) {
+      if (current.count >= config.rateLimit) return Math.ceil((current.resetAt - now) / 1000);
+      current.count += 1;
+      return 0;
+    }
+    if (rateBuckets.size >= MAX_RATE_BUCKETS) {
+      const earliest = rateBuckets.values().next().value;
+      return Math.ceil((earliest.resetAt - now) / 1000);
+    }
+    rateBuckets.set(key, { count: 1, resetAt: now + config.rateWindowMs });
+    return 0;
   };
 
-  const adminAllowed = (request) => safeEqual(
-    String(request.headers.authorization ?? '').replace(/^Bearer\s+/i, ''),
-    config.adminBearer,
-  );
+  const adminAllowed = (request) => {
+    const match = /^Bearer +([A-Za-z0-9._~+/-]+=*)$/i.exec(request.headers.authorization ?? '');
+    return match !== null && safeEqual(match[1], config.adminBearer);
+  };
 
   const notify = async (submission) => {
-    if (!config.notifyUrl) return;
+    if (!config.notifyUrl || pendingNotifications >= MAX_PENDING_NOTIFICATIONS) return;
     const body = JSON.stringify({ event: 'contact.submitted', data: submission });
     const headers = { 'content-type': 'application/json', 'user-agent': 'kujo-contact-form/1.0' };
     if (config.notifySigningKey) {
       headers['x-kujo-signature'] = `sha256=${createHmac('sha256', config.notifySigningKey).update(body).digest('hex')}`;
     }
-    await config.fetchImpl(config.notifyUrl, { method: 'POST', headers, body, signal: AbortSignal.timeout(5_000) });
+    pendingNotifications += 1;
+    try {
+      const response = await config.fetchImpl(config.notifyUrl, {
+        method: 'POST', headers, body, redirect: 'error',
+        signal: AbortSignal.any([notificationShutdown.signal, AbortSignal.timeout(5_000)]),
+      });
+      await response.body?.cancel();
+    } finally {
+      pendingNotifications -= 1;
+    }
   };
 
-  const server = createServer(async (request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
-    const origin = String(request.headers.origin ?? '');
-    const cors = corsHeaders(origin);
+  const handleRequest = async (request, response, origin, cors) => {
+    const target = request.url ?? '/';
+    if (!target.startsWith('/') || target.startsWith('//')) {
+      throw httpError(400, 'invalid_target', 'Request target must be an origin-form path.');
+    }
+    const url = new URL(`http://localhost${target}`);
 
     if (request.method === 'OPTIONS') {
       if (!originAllowed(origin)) return json(response, 403, { error: { code: 'origin_denied', message: 'Origin is not allowed.' } });
@@ -208,7 +266,7 @@ export function createContactFormApp(options = {}) {
     if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { ok: true, service: 'kujo-contact-form', version: '1.0.0' });
     if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, openApiDocument(server.address()?.port ?? config.port));
     if (request.method === 'GET' && url.pathname === '/assets/contact-form.js') {
-      return text(response, 200, readFileSync(browserScript, 'utf8'), cors);
+      return text(response, 200, browserScript, { ...cors, 'x-content-type-options': 'nosniff' });
     }
 
     const publicMatch = url.pathname.match(/^\/v1\/forms\/([a-z0-9_-]+)\/submissions$/);
@@ -217,20 +275,17 @@ export function createContactFormApp(options = {}) {
       const formKey = publicMatch[1];
       if (!FORM_KEY_PATTERN.test(formKey)) return json(response, 400, { error: { code: 'invalid_form_key', message: 'Form key is invalid.' } }, cors);
       const requestIpHash = ipHash(request);
-      if (!rateAllowed(`${requestIpHash}:${formKey}`)) return json(response, 429, { error: { code: 'rate_limited', message: 'Please wait before trying again.' } }, { ...cors, 'retry-after': String(Math.ceil(config.rateWindowMs / 1000)) });
-      let body;
-      try { body = await readJson(request); } catch (error) {
-        const status = error.code === 'body_too_large' ? 413 : 400;
-        return json(response, status, { error: { code: error.code, message: error.message } }, cors);
+      const retryAfter = rateRetryAfter(requestIpHash);
+      if (retryAfter) {
+        return json(response, 429, { error: { code: 'rate_limited', message: 'Please wait before trying again.' } }, { ...cors, 'retry-after': String(retryAfter) });
       }
-      const normalized = normalizeSubmission(body);
+      const normalized = normalizeSubmission(await readJson(request));
       if (!normalized.ok) return json(response, 400, { error: { code: normalized.code, message: normalized.message, details: normalized.details ?? {} } }, cors);
       if (normalized.value.website) return json(response, 202, { accepted: true }, cors);
 
       const now = new Date().toISOString();
       const submission = { id: randomUUID(), form_key: formKey, ...normalized.value, status: 'new', created_at: now, updated_at: now };
-      database.prepare('INSERT INTO submissions (id, form_key, name, email, subject, message, status, ip_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(submission.id, formKey, submission.name, submission.email, submission.subject, submission.message, submission.status, requestIpHash, now, now);
+      queries.insert.run(submission.id, formKey, submission.name, submission.email, submission.subject, submission.message, submission.status, requestIpHash, now, now);
       void notify(publicSubmission(submission)).catch(() => {});
       return json(response, 202, { accepted: true, submission_id: submission.id }, cors);
     }
@@ -244,35 +299,52 @@ export function createContactFormApp(options = {}) {
         const status = url.searchParams.get('status') ?? '';
         if (status && !VALID_STATUSES.has(status)) return json(response, 400, { error: { code: 'invalid_status', message: 'Status filter is invalid.' } });
         const rows = status
-          ? database.prepare('SELECT * FROM submissions WHERE status = ? ORDER BY created_at DESC LIMIT ? OFFSET ?').all(status, limit, offset)
-          : database.prepare('SELECT * FROM submissions ORDER BY created_at DESC LIMIT ? OFFSET ?').all(limit, offset);
+          ? queries.listByStatus.all(status, limit, offset)
+          : queries.list.all(limit, offset);
         const total = status
-          ? database.prepare('SELECT COUNT(*) AS total FROM submissions WHERE status = ?').get(status).total
-          : database.prepare('SELECT COUNT(*) AS total FROM submissions').get().total;
+          ? queries.countByStatus.get(status).total
+          : queries.count.get().total;
         return json(response, 200, { items: rows.map(publicSubmission), pagination: { limit, offset, total } });
       }
 
       const itemMatch = url.pathname.match(/^\/v1\/submissions\/([0-9a-f-]{36})$/);
       if (itemMatch && request.method === 'GET') {
-        const row = database.prepare('SELECT * FROM submissions WHERE id = ?').get(itemMatch[1]);
+        const row = queries.get.get(itemMatch[1]);
         return row ? json(response, 200, { submission: publicSubmission(row) }) : json(response, 404, { error: { code: 'not_found', message: 'Submission not found.' } });
       }
       if (itemMatch && request.method === 'PATCH') {
-        let body;
-        try { body = await readJson(request); } catch (error) { return json(response, 400, { error: { code: error.code, message: error.message } }); }
-        if (!body || Object.keys(body).some((key) => key !== 'status') || !VALID_STATUSES.has(body.status)) {
+        const body = await readJson(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => key !== 'status') || !VALID_STATUSES.has(body.status)) {
           return json(response, 400, { error: { code: 'invalid_status', message: 'Status must be new, read, replied, spam, or archived.' } });
         }
         const updatedAt = new Date().toISOString();
-        const result = database.prepare('UPDATE submissions SET status = ?, updated_at = ? WHERE id = ?').run(body.status, updatedAt, itemMatch[1]);
-        if (result.changes === 0) return json(response, 404, { error: { code: 'not_found', message: 'Submission not found.' } });
-        const row = database.prepare('SELECT * FROM submissions WHERE id = ?').get(itemMatch[1]);
-        return json(response, 200, { submission: publicSubmission(row) });
+        const row = queries.update.get(body.status, updatedAt, itemMatch[1]);
+        return row ? json(response, 200, { submission: publicSubmission(row) }) : json(response, 404, { error: { code: 'not_found', message: 'Submission not found.' } });
       }
     }
 
     return json(response, 404, { error: { code: 'not_found', message: 'Route not found.' } });
+  };
+
+  const server = createServer({
+    headersTimeout: 10_000,
+    requestTimeout: 30_000,
+    connectionsCheckingInterval: 1_000,
+  }, (request, response) => {
+    const origin = request.headers.origin ?? '';
+    const cors = corsHeaders(origin);
+    void handleRequest(request, response, origin, cors).catch((error) => {
+      if (response.destroyed) return;
+      if (error.status) {
+        return json(response, error.status, { error: { code: error.code, message: error.message } },
+          error.status === 413 ? { ...cors, connection: 'close' } : cors);
+      }
+      if (response.headersSent) return response.destroy();
+      console.error('Contact Form could not complete a request.');
+      return json(response, 500, { error: { code: 'internal_error', message: 'Request failed.' } }, cors);
+    });
   });
+  let closing;
 
   return {
     config,
@@ -285,9 +357,11 @@ export function createContactFormApp(options = {}) {
         resolveListen(server.address());
       });
     }),
-    close: () => new Promise((resolveClose, reject) => server.close((error) => {
+    close: () => closing ??= new Promise((resolveClose, reject) => server.close((error) => {
+      notificationShutdown.abort();
       database.close();
-      if (error) reject(error); else resolveClose();
+      if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
+      else resolveClose();
     })),
   };
 }
