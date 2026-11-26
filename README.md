@@ -19,7 +19,7 @@ The service rejects unknown fields, limits body size and message lengths, applie
 
 ## Run locally
 
-Requires Node 24.22.1+ or 26.12.1+ within the supported release lines.
+Requires Node 24.22.3+ or 26.13.1+ within the supported release lines.
 
 ```bash
 cp .env.example .env
@@ -29,7 +29,7 @@ set +a
 npm start
 ```
 
-The default service URL is `http://127.0.0.1:4312`. Runtime data is written under `.data/` and ignored by Git.
+The default service URL is `http://127.0.0.1:4312`. Runtime data is written under `.data/` and ignored by Git. New SQLite database and journal files are owner-only. Existing deployments should review their database and directory permissions. Configure a unique administration bearer to enable moderation.
 
 ## Register with Kujo CMS
 
@@ -82,7 +82,7 @@ The manifest declares equivalent read and moderation abilities so control planes
 
 ## Notification and email adapters
 
-Set `CONTACT_FORM_NOTIFY_URL` to an HTTPS endpoint owned by an email service, workflow engine, or internal connector. Each accepted submission sends a `contact.submitted` JSON event. Set `CONTACT_FORM_NOTIFY_SIGNING_KEY` to add an `x-kujo-signature: sha256=...` HMAC signature.
+Set `CONTACT_FORM_NOTIFY_URL` to an HTTPS endpoint owned by an email service, workflow engine, or internal connector. The connector attempts a `contact.submitted` JSON event for each stored submission. Delivery allows up to 16 concurrent requests, refuses redirects, and times out after 5 seconds. Submission acceptance depends on durable storage. Notification delivery is best effort. Set `CONTACT_FORM_NOTIFY_SIGNING_KEY` to add an `x-kujo-signature: sha256=...` HMAC signature.
 
 The connector does not embed vendor credentials in the portable manifest. Configure provider credentials only in the receiving service's secret store.
 
@@ -90,7 +90,7 @@ The connector does not embed vendor credentials in the portable manifest. Config
 
 - Put the connector behind TLS and a trusted reverse proxy.
 - Set unique, high-entropy administration and IP-hash values.
-- Restrict `CONTACT_FORM_ALLOWED_ORIGINS` to the actual frontend origins.
+- Restrict `CONTACT_FORM_ALLOWED_ORIGINS` to the actual frontend origins. Rate limits apply to the connecting address across all forms. Apply a shared rate limit at the proxy when clients use that same address.
 - Persist `.data/contact-form.sqlite` or provide a deployment-specific storage adapter.
 - Back up the database and define retention/deletion requirements for personal data.
 - Route notifications to a durable queue if delivery guarantees are required.
@@ -102,4 +102,4 @@ The connector does not embed vendor credentials in the portable manifest. Config
 npm test
 ```
 
-The suite covers health, validation, origin policy, honeypot behavior, rate limits, protected listing, and moderation.
+From a source checkout, the suite covers discovery, validation, origin policy, honeypot behavior, rate limits, signed notifications, storage permissions, protected listing, and moderation.

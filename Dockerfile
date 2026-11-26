@@ -4,15 +4,15 @@ FROM node:24-trixie-slim@sha256:173f125896c3b47ddf056734c7ea789d04595a6a08769a8f
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-      amd64) node_arch=x64; node_sha=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6 ;; \
-      arm64) node_arch=arm64; node_sha=dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e ;; \
+      amd64) node_arch=x64; node_sha=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ;; \
+      arm64) node_arch=arm64; node_sha=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c ;; \
       *) echo "Unsupported Node architecture: $arch" >&2; exit 1 ;; \
     esac \
-    && curl --proto "=https" --tlsv1.2 -fsSL "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-$node_arch.tar.xz" -o /tmp/node.tar.xz \
+    && curl --proto "=https" --tlsv1.2 -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$node_arch.tar.xz" -o /tmp/node.tar.xz \
     && echo "$node_sha  /tmp/node.tar.xz" | sha256sum -c - \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/include/node \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
-    && test "$(node --version)" = "v24.22.1" \
+    && test "$(node --version)" = "v24.22.3" \
     && rm -f /tmp/node.tar.xz \
     && rm -rf /var/lib/apt/lists/*
 
