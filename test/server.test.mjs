@@ -48,10 +48,17 @@ test('health and OpenAPI discovery are public', async () => {
   try {
     const health = await fetch(`${context.baseUrl}/health`);
     assert.equal(health.status, 200);
-    assert.equal((await health.json()).service, 'kujo-contact-form');
+    const healthData = await health.json();
+    assert.equal(healthData.service, 'kujo-contact-form');
     const contract = await fetch(`${context.baseUrl}/openapi.json`);
     assert.equal(contract.status, 200);
-    assert.equal((await contract.json()).openapi, '3.1.0');
+    const spec = await contract.json();
+    assert.equal(spec.openapi, '3.1.0');
+    assert.equal(spec.info.version, healthData.version);
+    assert.equal(spec.servers[0].url, '/');
+    assert.deepEqual(spec.paths['/v1/forms/{formKey}/submissions'].post.security, []);
+    assert.ok(spec.paths['/v1/submissions/{id}'].parameters[0].required);
+    assert.ok(spec.paths['/v1/submissions/{id}'].patch.responses[200]);
     const browserComponent = await fetch(`${context.baseUrl}/assets/contact-form.js`, { headers: { origin: 'https://site.example' } });
     assert.equal(browserComponent.status, 200);
     assert.match(await browserComponent.text(), /customElements\.define/);

@@ -13,7 +13,7 @@ const request = async (path, options = {}, admin = false) => {
     if (!adminBearer) throw new Error('CONTACT_FORM_ADMIN_BEARER is required.');
     headers.authorization = `Bearer ${adminBearer}`;
   }
-  const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
+  const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: 'error', signal: AbortSignal.timeout(30_000) });
   const result = await response.json();
   if (!response.ok) throw new Error(`${response.status} ${result.error?.code ?? 'request_failed'}: ${result.error?.message ?? 'Request failed.'}`);
   console.log(JSON.stringify(result, null, 2));

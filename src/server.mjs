@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import packageMetadata from '../package.json' with { type: 'json' };
 
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_RATE_BUCKETS = 10_000;
@@ -108,16 +109,36 @@ const publicSubmission = (row) => ({
   updated_at: row.updated_at,
 });
 
+const adminSecurity = [{ bearerAuth: [] }];
+const submissionId = { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } };
 const openApiDocument = (port) => ({
   openapi: '3.1.0',
-  info: { title: 'Kujo Contact Form Plugin API', version: '1.0.0' },
-  servers: [{ url: `http://127.0.0.1:${port}` }],
+  info: { title: 'Kujo Contact Form Plugin API', version: packageMetadata.version },
+  servers: [{ url: '/' }, { url: `http://127.0.0.1:${port}` }],
   paths: {
-    '/v1/forms/{formKey}/submissions': { post: { summary: 'Submit a contact form', security: [] } },
-    '/v1/submissions': { get: { summary: 'List submissions', security: [{ bearerAuth: [] }] } },
+    '/v1/forms/{formKey}/submissions': {
+      parameters: [{ name: 'formKey', in: 'path', required: true, schema: { type: 'string', pattern: FORM_KEY_PATTERN.source } }],
+      post: {
+        operationId: 'submitContactForm', summary: 'Submit a contact form', security: [],
+        responses: { 202: { description: 'Submission accepted' } },
+      },
+    },
+    '/v1/submissions': {
+      get: {
+        operationId: 'listContactSubmissions', summary: 'List submissions', security: adminSecurity,
+        responses: { 200: { description: 'Submission page' } },
+      },
+    },
     '/v1/submissions/{id}': {
-      get: { summary: 'Read a submission', security: [{ bearerAuth: [] }] },
-      patch: { summary: 'Moderate a submission', security: [{ bearerAuth: [] }] },
+      parameters: [submissionId],
+      get: {
+        operationId: 'getContactSubmission', summary: 'Read a submission', security: adminSecurity,
+        responses: { 200: { description: 'Submission details' } },
+      },
+      patch: {
+        operationId: 'moderateContactSubmission', summary: 'Moderate a submission', security: adminSecurity,
+        responses: { 200: { description: 'Updated submission' } },
+      },
     },
   },
   components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } } },
@@ -263,7 +284,7 @@ export function createContactFormApp(options = {}) {
       return response.end();
     }
 
-    if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { ok: true, service: 'kujo-contact-form', version: '1.0.0' });
+    if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { ok: true, service: 'kujo-contact-form', version: packageMetadata.version });
     if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, openApiDocument(server.address()?.port ?? config.port));
     if (request.method === 'GET' && url.pathname === '/assets/contact-form.js') {
       return text(response, 200, browserScript, { ...cors, 'x-content-type-options': 'nosniff' });

@@ -25,7 +25,7 @@ class KujoContactForm extends HTMLElement {
     const status = this.querySelector('[role="status"]');
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (!form.reportValidity()) return;
+      if (button.disabled || !form.reportValidity()) return;
       button.disabled = true;
       status.textContent = 'Sending…';
       try {
