@@ -15,3 +15,9 @@ Supported commands, environment variables, wire schemas, storage formats, and do
 | npm test | Passed, 8 tests | Passed, 10 tests |
 | npm run package | Passed | Passed |
 | git diff --check | Clean checkout | Passed |
+
+## Follow-up on the supported Node runtime
+
+Reviewed `main` at `a60fc32` after the CLI fix. The browser component disabled the submit button while awaiting fetch, with no deadline if a proxy or service stalled. Commit `7e7af275fcdfead86e718f5542de1a1160ca3f2f` applies the CLI's 30-second deadline to browser submissions. The timeout keeps entered values and restores the button. The new unit fixture injects a timeout and verifies the request signal and form state. The component performs no automatic retry because the server can already have accepted a timed-out submission.
+
+The follow-up reviewed the browser and CLI, request and storage bounds, OpenAPI and manifest operations, notification limits, dependency-free package scripts and pinned container inputs. There are no model calls or MCP service. The manifest's two ability descriptions and OpenAPI schemas supply the agent-facing contract. The baseline suite passed all 10 cases on Node 24.22.3. The new timeout check failed before the fix. All 11 tests passed afterward on the same runtime. Two archive builds produced identical SHA-256 digests and `unzip -tq dist/cms-contact-form.zip` passed. No production browser, container deployment, or live webhook was exercised, and no performance improvement is claimed.
