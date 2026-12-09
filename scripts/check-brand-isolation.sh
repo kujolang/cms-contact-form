@@ -4,6 +4,16 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FORBIDDEN_TERM="word""press"
 
+checkout_root="$(git -C "${ROOT_DIR}" rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ "${checkout_root}" != "${ROOT_DIR}" ]]; then
+  if grep -RIin --exclude='check-brand-isolation.sh' --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.data "${FORBIDDEN_TERM}" "${ROOT_DIR}"; then
+    printf '%s\n' 'Brand isolation check failed in the package contents.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Brand isolation check passed for the package contents.'
+  exit 0
+fi
+
 if git -C "${ROOT_DIR}" grep -Iin "${FORBIDDEN_TERM}" -- . ':!scripts/check-brand-isolation.sh'; then
   printf '%s\n' 'Brand isolation check failed in the working tree.' >&2
   exit 1

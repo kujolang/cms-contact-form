@@ -14,9 +14,14 @@ const entries = [
   'examples/contact.html',
   'kujo-plugin.json',
   'package.json',
+  'scripts/check-brand-isolation.sh',
+  'scripts/package-plugin.mjs',
   'src/cli.mjs',
   'src/contact-form.js',
   'src/server.mjs',
+  'test/cli.test.mjs',
+  'test/contact-form.test.mjs',
+  'test/server.test.mjs',
 ];
 const timestamp = new Date('1980-01-01T00:00:00Z');
 await mkdir(dist, { recursive: true });
