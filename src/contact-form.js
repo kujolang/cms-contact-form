@@ -31,7 +31,10 @@ class KujoContactForm extends HTMLElement {
       try {
         const payload = Object.fromEntries(new FormData(form).entries());
         const response = await fetch(`${endpoint}/v1/forms/${encodeURIComponent(formKey)}/submissions`, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30_000),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error?.message || 'Your message could not be sent.');
@@ -39,7 +42,9 @@ class KujoContactForm extends HTMLElement {
         status.textContent = successMessage;
         this.dispatchEvent(new CustomEvent('kujo-contact-submitted', { bubbles: true, detail: { formKey } }));
       } catch (error) {
-        status.textContent = error instanceof Error ? error.message : 'Your message could not be sent.';
+        status.textContent = error?.name === 'TimeoutError'
+          ? 'The request timed out. Your message may have been received.'
+          : error instanceof Error ? error.message : 'Your message could not be sent.';
       } finally {
         button.disabled = false;
       }
