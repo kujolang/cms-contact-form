@@ -19,7 +19,7 @@ const request = async (path, options = {}, admin = false) => {
   console.log(JSON.stringify(result, null, 2));
 };
 
-const usage = () => console.log(`Usage: npm run cli -- <command> [options]
+const usage = (write = console.log) => write(`Usage: npm run cli -- <command> [options]
 
 Commands:
   health
@@ -45,7 +45,12 @@ try {
     await request(`/v1/submissions?${query}`, {}, true);
   } else if (command === 'show') await request(`/v1/submissions/${encodeURIComponent(value('id'))}`, {}, true);
   else if (command === 'status') await request(`/v1/submissions/${encodeURIComponent(value('id'))}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: value('set') }) }, true);
-  else usage();
+  else if (command === 'help' || command === '--help' || command === '-h') usage();
+  else {
+    console.error(`Unknown command: ${JSON.stringify(command)}`);
+    usage(console.error);
+    process.exitCode = 1;
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

@@ -78,6 +78,8 @@ CONTACT_FORM_ADMIN_BEARER=... npm run cli -- list --status new
 CONTACT_FORM_ADMIN_BEARER=... npm run cli -- status --id UUID --set replied
 ```
 
+Run `npm run cli -- help` to list commands. An unrecognized command exits with status 1 and prints usage to stderr.
+
 The manifest declares equivalent read and moderation abilities so control planes can discover the intended agent surface without scraping documentation.
 
 ## Notification and email adapters
